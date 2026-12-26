@@ -1,0 +1,27 @@
+name: Build and publish
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: cargo test --locked
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      packages: write
+    uses: adamanteye/actions/.github/workflows/docker.yml@91cda50cf0bb4e5fc733e638f3b5c96ae2303b97
+    with:
+      name: wechat-alertmanager
+      owner: ${{ github.repository_owner }}
+      label: ${{ github.ref_name }}
+      rotate: false

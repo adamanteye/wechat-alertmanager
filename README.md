@@ -68,6 +68,10 @@ receivers:
 - 幂等由 [agent-wechat](https://thisnick.github.io/agent-wechat/zh-cn/how-it-works/sends/) 处理。relay 按目标、规范化通知和固定时间窗口生成 `Idempotency-Key`。默认每 120 秒切换窗口。同一窗口内重试可以命中原回执，包括失败回执。跨窗口重试可能重复发送，不保证恰好一次。建议 `dedup_secs` 小于 `repeat_interval`，并保持各副本时钟同步。
 - 请求体上限为 1 MiB。每组先展示仍然触发的告警。文本上限为 3800 字节，超长字段截短，未展示条数和 Alertmanager 的 `truncatedAlerts` 分别列出。
 
+## 容器镜像
+
+推送 Git tag（如 `v0.1.0`）后，测试通过即发布 `ghcr.io/<owner>/wechat-alertmanager:v0.1.0` 和 `latest`（amd64、arm64）。镜像只包含 musl 静态程序，以 UID/GID 65532 运行。将配置和密钥只读挂载到 `/etc/wechat-alertmanager/`，默认配置文件名为 `wechat-alertmanager.toml`。
+
 ## Kubernetes
 
 可将 relay 单独部署为 Deployment，使用只读根文件系统。配置和令牌分别挂载 ConfigMap、Secret，无需 PVC、可写临时目录或微信客户端容器。设置 `listen = "0.0.0.0:9095"`，将 Alertmanager 的 URL 指向 relay 的内部 Service，通过受控网络或 TLS 代理保护入站请求。`GET /healthz` 只表示进程存活。微信会话和数据由已有 Hub 维护，关键告警请保留独立备用通道。
