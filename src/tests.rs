@@ -129,42 +129,42 @@ async fn submits_once_and_checks_the_receipt_on_every_webhook() {
         receipt("accepted"),
     ])
     .await;
-    let mut alert = sample();
-    assert_eq!(f.deliver(&alert).await, 200);
-    assert_eq!(f.deliver(&alert).await, 200);
+    let message = sample();
+    assert_eq!(f.deliver(&message).await, 200);
+    assert_eq!(f.deliver(&message).await, 200);
     assert_eq!(f.calls.lock().unwrap().len(), 4);
-    alert["status"] = json!("resolved");
-    alert["alerts"][0]["status"] = json!("resolved");
-    assert_eq!(f.deliver(&alert).await, 200);
+    let resolved = "  [resolved] db-01 /tmp (30.0 h)\n磁盘已恢复 ✅\n";
+    assert_eq!(f.deliver(&json!({"text": resolved})).await, 200);
     let calls = f.calls.lock().unwrap();
     assert!(calls.iter().all(|c| c.auth == "Bearer a-out"));
     assert_eq!(calls[0].path, "POST /v1/accounts/a/sends");
-    assert_eq!(calls[0].body["threadId"], "filehelper");
-    assert!(
-        calls[0].body["text"]
-            .as_str()
-            .unwrap()
-            .contains("磁盘可用空间")
+    assert_eq!(
+        calls[0].body,
+        json!({"threadId":"filehelper", "text":message["text"]})
     );
     assert_eq!(calls[1].path, "GET /v1/accounts/a/sends/s1");
     assert_eq!(calls[2].path, calls[1].path);
     assert_eq!(calls[3].path, calls[0].path);
     assert_ne!(calls[0].key, calls[4].key);
-    assert!(calls[4].body["text"].as_str().unwrap().contains("【恢复】"));
+    assert_eq!(calls[4].body["text"], resolved);
 }
 
 #[tokio::test]
 async fn isolates_routes_and_rejects_invalid_input_before_forwarding() {
     let f = Fixture::new(vec![receipt("accepted"), receipt("accepted")]).await;
-    let mut alert = sample();
-    alert["receiver"] = json!("ops");
-    alert["threadId"] = json!("malicious");
+    let alert = sample();
     assert_eq!(f.post("/webhook/ops", "a-in", &alert).await, 401);
     assert_eq!(f.post("/webhook/unknown", "a-in", &alert).await, 404);
-    assert_eq!(
-        f.deliver(&json!({"alerts":[],"status":"firing"})).await,
-        400
-    );
+    for invalid in [
+        json!({"alerts":[],"status":"firing"}),
+        json!({"text":"hello","threadId":"malicious"}),
+        json!({"text":["tjjk"]}),
+        json!(["hello"]),
+        json!({"text":null}),
+        json!({"text":" \n\t"}),
+    ] {
+        assert_eq!(f.deliver(&invalid).await, 400);
+    }
     assert_eq!(f.deliver(&json!({"test":"x".repeat(1024*1024)})).await, 413);
     assert_eq!(f.deliver(&alert).await, 200);
     assert_eq!(f.post("/webhook/ops", "b-in", &alert).await, 200);
@@ -206,26 +206,6 @@ async fn reports_failures_immediately_without_retrying_or_caching() {
     );
 }
 
-#[tokio::test]
-async fn long_mixed_group_is_bounded_and_stable() {
-    let f = Fixture::new(vec![receipt("accepted"), receipt("accepted")]).await;
-    let mut payload = sample();
-    payload["truncatedAlerts"] = json!(13);
-    let mut alert = payload["alerts"][0].clone();
-    alert["annotations"]["description"] = json!("💻".repeat(250));
-    let mut alerts = vec![alert; 20];
-    alerts[0]["status"] = json!("resolved");
-    payload["alerts"] = json!(alerts);
-    assert_eq!(f.deliver(&payload).await, 200);
-    payload["alerts"].as_array_mut().unwrap().reverse();
-    assert_eq!(f.deliver(&payload).await, 200);
-    let calls = f.calls.lock().unwrap();
-    assert_eq!(calls[0].body, calls[1].body);
-    let txt = calls[1].body["text"].as_str().unwrap();
-    assert!(txt.len() <= 3800 && txt.contains("未展示"));
-    assert!(txt.contains("告警中 19 · 已恢复 1") && txt.contains("已省略 13 条"));
-}
-
 #[test]
 fn stateless_keys_are_stable_within_a_window_and_allow_reminders() {
     let dir = tempfile::tempdir().unwrap();
@@ -234,22 +214,14 @@ fn stateless_keys_are_stable_within_a_window_and_allow_reminders() {
     fs::write(dir.path().join("secrets/agent.token"), "agent").unwrap();
     fs::write(dir.path().join("secrets/webhook.token"), "webhook").unwrap();
     fs::write(&path, include_str!("../examples/relay.toml")).unwrap();
-    let key = |alert: Value, now| {
-        let config = Config::load(&path).unwrap();
-        serde_json::from_value::<Notification>(alert)
-            .unwrap()
-            .prepare("default", &config.routes["default"])
-            .unwrap()
-            .idempotency_key(now, 120)
-    };
-    let first = key(sample(), 120);
-    let mut alert = sample();
-    alert["alerts"][0]["endsAt"] = json!("2026-12-01T09:00:00Z");
-    assert_eq!(first, key(alert.clone(), 239));
-    assert_ne!(first, key(alert.clone(), 240));
-    alert["alerts"][0]["status"] = json!("resolved");
-    alert["status"] = json!("resolved");
-    assert_ne!(first, key(alert, 120));
+    let config = Config::load(&path).unwrap();
+    let route = &config.routes["default"];
+    let key = |name, text, now| idempotency_key(name, route, text, now, 120);
+    let first = key("default", "disk full", 120);
+    assert_eq!(first, key("default", "disk full", 239));
+    assert_ne!(first, key("default", "disk full", 240));
+    assert_ne!(first, key("default", "disk recovered", 120));
+    assert_ne!(first, key("ops", "disk full", 120));
 }
 
 #[test]

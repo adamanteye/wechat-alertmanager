@@ -12,6 +12,14 @@ receivers:
         send_resolved: true
         timeout: 15s
         max_alerts: 50
+        payload:
+          text: |-
+            {{- $lines := list -}}
+            {{- range .Alerts -}}
+              {{- $note := or .Annotations.description .Annotations.summary "" -}}
+              {{- $lines = append $lines (printf "[%s] %s %s %s" .Status .Labels.alertname .Labels.instance $note | trimSpace) -}}
+            {{- end -}}
+            {{- join "\n" $lines | toJson -}}
         http_config:
           authorization:
             type: Bearer

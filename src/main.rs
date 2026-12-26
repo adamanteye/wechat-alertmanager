@@ -1,5 +1,4 @@
 mod agent;
-mod alert;
 mod config;
 
 use std::{
@@ -17,11 +16,12 @@ use axum::{
     routing::{get, post},
 };
 use clap::Parser;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio::{net::TcpListener, time::timeout};
 use tracing::{error, info, warn};
 
 use agent::SendState;
-use alert::Notification;
 use config::Config;
 
 #[derive(Parser)]
@@ -32,6 +32,19 @@ struct Args {
     /// Validate the configuration and token files without opening a listener.
     #[arg(long)]
     check: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Webhook {
+    text: String,
+}
+
+fn idempotency_key(name: &str, route: &config::Route, text: &str, now: u64, window: u32) -> String {
+    let slot = now / u64::from(window);
+    let payload = serde_json::to_vec(&(name, route.sends_url.as_str(), &route.thread_id, text))
+        .expect("strings serialize to JSON");
+    format!("am-{slot}-{:x}", Sha256::digest(payload))
 }
 
 type Reply = (StatusCode, &'static str);
@@ -78,18 +91,24 @@ async fn receive(
         }
         Ok(Ok(body)) => body,
     };
-    let Ok(notification) = serde_json::from_slice::<Notification>(&body) else {
-        return (StatusCode::BAD_REQUEST, "invalid Alertmanager notification");
+    // Serde also accepts a positional array for a struct.
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return (StatusCode::BAD_REQUEST, "expected a JSON object");
+    }
+    let Ok(Webhook { text }) = serde_json::from_slice(&body) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "expected a JSON object with only a text field",
+        );
     };
-    let message = match notification.prepare(name, route) {
-        Ok(msg) => msg,
-        Err(reason) => return (StatusCode::BAD_REQUEST, reason),
-    };
+    if text.trim().is_empty() {
+        return (StatusCode::BAD_REQUEST, "empty text");
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    let key = message.idempotency_key(now.as_secs(), config.dedup_secs);
-    let send = agent::send(route, &key, &message.text);
+    let key = idempotency_key(name, route, &text, now.as_secs(), config.dedup_secs);
+    let send = agent::send(route, &key, &text);
     let receipt = match timeout(config.timeout, send).await {
         Ok(Ok(receipt)) => receipt,
         Ok(Err(err)) => {

@@ -247,12 +247,12 @@ async fn alertmanager_to_simulated_wechat() -> Result<()> {
         start_pipeline(root, origin, token["token"].as_str().unwrap(), &http).await?;
     let start = DateTime::<Utc>::from(SystemTime::now() - Duration::from_secs(90));
     let messages = format!("{account}/threads/filehelper/messages");
-    for (header, remaining, count) in [("【告警】", 600, 1), ("【恢复】", 0, 2)] {
+    for (header, remaining, count) in [("[firing]", 600, 1), ("[resolved]", 0, 2)] {
         let end = DateTime::<Utc>::from(SystemTime::now() + Duration::from_secs(remaining));
         http.post(format!("http://{am}/api/v2/alerts"))
             .json(&json!([{
                 "labels":{"alertname":"DiskAlmostFull","instance":"db-01","severity":"warning"},
-                "annotations":{"summary":"磁盘空间不足"}, "startsAt":start,"endsAt":end
+                "annotations":{"summary":"Disk space low"}, "startsAt":start,"endsAt":end
             }]))
             .send()
             .await?
@@ -260,7 +260,7 @@ async fn alertmanager_to_simulated_wechat() -> Result<()> {
         wait_for(get(&messages), |v| {
             v["items"].as_array().unwrap().iter().any(|msg| {
                 let body = msg["body"].as_str().unwrap_or_default();
-                body.contains(header) && body.contains("磁盘空间不足") && body.contains("db-01")
+                body == format!("{header} DiskAlmostFull db-01 Disk space low")
             })
         })
         .await

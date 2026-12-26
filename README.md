@@ -1,7 +1,7 @@
 # wechat-alertmanager
 
-Forward each Alertmanager v4 webhook to WeChat as one message through
-[agent-wechat](https://github.com/thisnick/agent-wechat).
+Forward `{"text":"..."}` to WeChat through [agent-wechat](https://github.com/thisnick/agent-wechat).
+Alertmanager formats the message. The relay sends the text unchanged.
 The relay returns HTTP 200 once WeChat accepts the message.
 
 ## Setup
@@ -10,8 +10,9 @@ The relay returns HTTP 200 once WeChat accepts the message.
    `secrets/agent.token`. Store a separate random token in `secrets/webhook.token`.
 2. Copy [relay.toml](examples/relay.toml) to `wechat-alertmanager.toml`.
    Set `agent_url`, `account_id` and `thread_id`. Use `filehelper` for testing.
-3. Add the [webhook receiver](examples/alertmanager.yml) to Alertmanager.
-   Point `credentials_file` at a copy of `secrets/webhook.token`.
+3. Use the [custom webhook payload](examples/alertmanager.yml) in Alertmanager.
+   Keep `toJson` so text starting with `[...]` stays a string. Point `credentials_file`
+   at a copy of `secrets/webhook.token`.
 
 ```sh
 cargo build --release --locked
