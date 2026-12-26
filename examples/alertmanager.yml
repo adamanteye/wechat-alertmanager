@@ -1,0 +1,18 @@
+route:
+  receiver: wechat
+  group_by: [alertname, cluster]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: wechat
+    webhook_configs:
+      - url: http://127.0.0.1:9095/webhook
+        send_resolved: true
+        timeout: 15s
+        max_alerts: 50
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: secrets/webhook.token

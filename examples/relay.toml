@@ -1,0 +1,21 @@
+listen = "127.0.0.1:9095"
+timeout_secs = 10
+# Fixed time windows for agent-wechat's Idempotency-Key.
+dedup_secs = 120
+
+# POST /webhook
+[routes.default]
+agent_url = "https://agent-wechat.example.com:7443"
+# agent_ca_file = "secrets/ca.crt"
+account_id = "replace-with-account-id"
+thread_id = "filehelper"
+agent_token_file = "secrets/agent.token"
+webhook_token_file = "secrets/webhook.token"
+
+# POST /webhook/ops
+# [routes.ops]
+# agent_url = "https://agent-wechat.example.com:7443"
+# account_id = "replace-with-account-id"
+# thread_id = "123456789@chatroom"
+# agent_token_file = "secrets/ops-agent.token"
+# webhook_token_file = "secrets/ops-webhook.token"
