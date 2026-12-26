@@ -70,7 +70,7 @@ receivers:
 
 ## 容器镜像
 
-推送 Git tag（如 `v0.1.0`）后，测试通过即发布 `ghcr.io/<owner>/wechat-alertmanager:v0.1.0` 和 `latest`（amd64、arm64）。镜像只包含 musl 静态程序，以 UID/GID 65532 运行。将配置和密钥只读挂载到 `/etc/wechat-alertmanager/`，默认配置文件名为 `wechat-alertmanager.toml`。
+使用不带 `v` 前缀的版本号。推送 Git tag `0.1.0` 后，测试通过即发布 `ghcr.io/<owner>/wechat-alertmanager:0.1.0` 和 `latest`（amd64、arm64）。镜像只包含 musl 静态程序，以 UID/GID 65532 运行。将配置和密钥只读挂载到 `/etc/wechat-alertmanager/`，默认配置文件名为 `wechat-alertmanager.toml`。
 
 ## Kubernetes
 
