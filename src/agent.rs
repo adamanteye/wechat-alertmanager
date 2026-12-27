@@ -5,28 +5,27 @@ use reqwest::{RequestBuilder, Response};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::time::sleep;
+use uuid::Uuid;
 
 use crate::config::Route;
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SendState {
     Queued,
-    Submitting,
+    Sending,
     Accepted,
+    Rejected,
     Failed,
-    Cancelled,
-    NeedsReview,
+    Unknown,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Receipt {
-    pub id: String,
-    pub state: SendState,
-    account_id: Option<String>,
-    destination: Option<String>,
-    pub service_code: Option<i32>,
+    pub id: Uuid,
+    pub status: SendState,
+    account_id: Uuid,
+    server_id: Option<String>,
 }
 
 async fn decode(mut response: Response) -> Result<Receipt> {
@@ -43,10 +42,10 @@ async fn decode(mut response: Response) -> Result<Receipt> {
         );
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|_| anyhow::anyhow!("invalid send receipt"))
+    serde_json::from_slice(&body).map_err(|_| anyhow::anyhow!("invalid message receipt"))
 }
 
-async fn request(builder: RequestBuilder, route: &Route, id: Option<&str>) -> Result<Receipt> {
+async fn request(builder: RequestBuilder, route: &Route, id: Option<Uuid>) -> Result<Receipt> {
     let response = builder
         .bearer_auth(&route.agent_token)
         .send()
@@ -54,32 +53,34 @@ async fn request(builder: RequestBuilder, route: &Route, id: Option<&str>) -> Re
         .map_err(reqwest::Error::without_url)?;
     let r = decode(response).await?;
     ensure!(
-        !r.id.is_empty()
-            && !matches!(r.id.as_str(), "." | "..")
-            && !r.id.contains('/')
-            && id.is_none_or(|id| r.id == id)
-            && r.account_id.as_ref().is_none_or(|a| a == &route.account_id)
-            && r.destination.as_ref().is_none_or(|d| d == &route.thread_id),
-        "send receipt identity mismatch"
+        r.account_id == route.account_id && id.is_none_or(|id| r.id == id),
+        "message receipt identity mismatch"
     );
+    if matches!(r.status, SendState::Accepted) {
+        ensure!(
+            r.server_id.as_deref().is_some_and(|s| !s.is_empty()),
+            "missing WeChat message ID"
+        );
+    }
     Ok(r)
 }
 
 pub async fn send(route: &Route, key: &str, text: &str) -> Result<Receipt> {
     let post = route
         .client
-        .post(route.sends_url.clone())
+        .post(route.messages_url.clone())
         .header("Idempotency-Key", key)
-        .json(&json!({"threadId": route.thread_id, "text": text}));
+        .json(&json!({"type": "text", "to": route.thread_id, "text": text}));
     let mut receipt = request(post, route, None).await?;
 
-    // Admission (HTTP 202) and acceptance by WeChat are different events.
-    let mut lookup = route.sends_url.clone();
-    lookup.path_segments_mut().unwrap().push(&receipt.id);
+    // Poll the original message even if another replica accepted the webhook.
+    let lookup = route
+        .messages_url
+        .join(&format!("/v1/messages/{}", receipt.id))?;
     let mut delay = Duration::from_millis(150);
-    while matches!(receipt.state, SendState::Queued | SendState::Submitting) {
+    while matches!(receipt.status, SendState::Queued | SendState::Sending) {
         sleep(delay).await;
-        receipt = request(route.client.get(lookup.clone()), route, Some(&receipt.id)).await?;
+        receipt = request(route.client.get(lookup.clone()), route, Some(receipt.id)).await?;
         delay = (delay * 2).min(Duration::from_secs(1));
     }
     Ok(receipt)

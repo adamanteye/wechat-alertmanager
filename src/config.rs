@@ -11,6 +11,7 @@ use reqwest::{Certificate, Client, Url, redirect, retry};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use uuid::Uuid;
 
 pub struct Config {
     pub listen: SocketAddr,
@@ -21,8 +22,8 @@ pub struct Config {
 
 pub struct Route {
     pub client: Client,
-    pub sends_url: Url,
-    pub account_id: String,
+    pub messages_url: Url,
+    pub account_id: Uuid,
     pub thread_id: String,
     pub agent_token: String,
     webhook_hash: [u8; 32],
@@ -48,7 +49,7 @@ struct Settings {
 struct SettingsRoute {
     agent_url: String,
     agent_ca_file: Option<PathBuf>,
-    account_id: String,
+    account_id: Uuid,
     thread_id: String,
     agent_token_file: PathBuf,
     webhook_token_file: PathBuf,
@@ -118,22 +119,22 @@ impl SettingsRoute {
             "agent_url must be an HTTP(S) origin without /v1 or credentials"
         );
         ensure!(
-            !self.account_id.trim().is_empty()
-                && !matches!(self.account_id.as_str(), "." | ".." | "*")
-                && !self.account_id.contains('/')
-                && !self.thread_id.trim().is_empty(),
-            "account_id and thread_id must identify a single destination"
+            !self.thread_id.is_empty()
+                && self.thread_id.len() <= 256
+                && !self
+                    .thread_id
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control()),
+            "thread_id must be a WeChat username or group ID"
         );
-        url.path_segments_mut()
-            .unwrap()
-            .extend(["v1", "accounts", &self.account_id, "sends"]);
+        url.set_path(&format!("/v1/accounts/{}/messages", self.account_id));
         let agent_token = secret(&dir.join(self.agent_token_file))?;
         let webhook_token = secret(&dir.join(self.webhook_token_file))?;
         ensure!(
             agent_token != webhook_token,
             "use different webhook and agent tokens"
         );
-        // Trust an internal Hub CA only for this route. Never replay a POST
+        // Trust an internal CA only for this route. Never replay a POST
         // on a redirect or retry a failed submission inside the HTTP client.
         let mut client = Client::builder()
             .redirect(redirect::Policy::none())
@@ -149,7 +150,7 @@ impl SettingsRoute {
         }
         Ok(Route {
             client: client.build()?,
-            sends_url: url,
+            messages_url: url,
             account_id: self.account_id,
             thread_id: self.thread_id,
             agent_token,

@@ -1,6 +1,6 @@
 [package]
 name = "wechat-alertmanager"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.93"
 publish = false
@@ -19,6 +19,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "tim
 toml = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+uuid = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }

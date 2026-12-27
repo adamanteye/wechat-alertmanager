@@ -5,17 +5,17 @@ dedup_secs = 120
 
 # POST /webhook
 [routes.default]
-agent_url = "https://agent-wechat.example.com:7443"
-# agent_ca_file = "secrets/ca.crt"
-account_id = "replace-with-account-id"
+agent_url = "http://127.0.0.1:8080"
+# For HTTPS with a private CA, set agent_ca_file = "secrets/ca.crt"
+account_id = "00000000-0000-4000-8000-000000000001"
 thread_id = "filehelper"
 agent_token_file = "secrets/agent.token"
 webhook_token_file = "secrets/webhook.token"
 
 # POST /webhook/ops
 # [routes.ops]
-# agent_url = "https://agent-wechat.example.com:7443"
-# account_id = "replace-with-account-id"
+# agent_url = "http://127.0.0.1:8080"
+# account_id = "00000000-0000-4000-8000-000000000001"
 # thread_id = "123456789@chatroom"
 # agent_token_file = "secrets/ops-agent.token"
 # webhook_token_file = "secrets/ops-webhook.token"

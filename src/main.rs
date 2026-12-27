@@ -42,7 +42,7 @@ struct Webhook {
 
 fn idempotency_key(name: &str, route: &config::Route, text: &str, now: u64, window: u32) -> String {
     let slot = now / u64::from(window);
-    let payload = serde_json::to_vec(&(name, route.sends_url.as_str(), &route.thread_id, text))
+    let payload = serde_json::to_vec(&(name, route.messages_url.as_str(), &route.thread_id, text))
         .expect("strings serialize to JSON");
     format!("am-{slot}-{:x}", Sha256::digest(payload))
 }
@@ -120,23 +120,23 @@ async fn receive(
             return (StatusCode::GATEWAY_TIMEOUT, "delivery timed out");
         }
     };
-    match receipt.state {
+    match receipt.status {
         SendState::Accepted => {
-            info!(route = name, send_id = %receipt.id, "accepted by WeChat");
+            info!(route = name, message_id = %receipt.id, "accepted by WeChat");
             (StatusCode::OK, "accepted")
         }
-        SendState::NeedsReview => {
-            error!(route = name, send_id = %receipt.id, "check delivery manually");
+        SendState::Unknown => {
+            error!(route = name, message_id = %receipt.id, "check delivery manually");
             (
                 StatusCode::CONFLICT,
-                "needs_review: check the chat before resending",
+                "unknown: check the chat before resending",
             )
         }
-        SendState::Failed | SendState::Cancelled => {
-            error!(route = name, send_id = %receipt.id, service_code = ?receipt.service_code, "send rejected or cancelled");
-            (StatusCode::BAD_GATEWAY, "send rejected or cancelled")
+        SendState::Failed | SendState::Rejected => {
+            error!(route = name, message_id = %receipt.id, status = ?receipt.status, "delivery failed");
+            (StatusCode::BAD_GATEWAY, "delivery failed")
         }
-        SendState::Queued | SendState::Submitting => unreachable!("send polls until terminal"),
+        SendState::Queued | SendState::Sending => unreachable!("send polls until terminal"),
     }
 }
 

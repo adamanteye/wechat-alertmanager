@@ -24,11 +24,31 @@ async fn spawn(app: Router) -> String {
     format!("http://{addr}")
 }
 
-fn receipt(state: &str) -> Response {
+const A: &str = "00000000-0000-4000-8000-000000000001";
+const B: &str = "00000000-0000-4000-8000-000000000002";
+const MESSAGE: &str = "11111111-1111-4111-8111-111111111111";
+
+fn receipt_for(account: &str, status: &str) -> Response {
+    let code = if status == "queued" {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    };
     (
-        StatusCode::ACCEPTED,
-        json!({"id":"s1","state":state}).to_string(),
+        code,
+        json!({
+            "id": MESSAGE,
+            "account_id": account,
+            "status": status,
+            "server_id": (status == "accepted").then_some("42"),
+            "reason": null
+        })
+        .to_string(),
     )
+}
+
+fn receipt(status: &str) -> Response {
+    receipt_for(A, status)
 }
 
 fn sample() -> Value {
@@ -78,14 +98,14 @@ impl Fixture {
                 r#"
             [routes.default]
             agent_url = "{agent}"
-            account_id = "a"
+            account_id = "{A}"
             thread_id = "filehelper"
             agent_token_file = "a-out"
             webhook_token_file = "a-in"
 
             [routes.ops]
             agent_url = "{agent}"
-            account_id = "b"
+            account_id = "{B}"
             thread_id = "ops@chatroom"
             agent_token_file = "b-out"
             webhook_token_file = "b-in"
@@ -123,7 +143,7 @@ impl Fixture {
 async fn submits_once_and_checks_the_receipt_on_every_webhook() {
     let f = Fixture::new(vec![
         receipt("queued"),
-        receipt("submitting"),
+        receipt("sending"),
         receipt("accepted"),
         receipt("accepted"),
         receipt("accepted"),
@@ -137,13 +157,15 @@ async fn submits_once_and_checks_the_receipt_on_every_webhook() {
     assert_eq!(f.deliver(&json!({"text": resolved})).await, 200);
     let calls = f.calls.lock().unwrap();
     assert!(calls.iter().all(|c| c.auth == "Bearer a-out"));
-    assert_eq!(calls[0].path, "POST /v1/accounts/a/sends");
+    assert_eq!(calls[0].path, format!("POST /v1/accounts/{A}/messages"));
     assert_eq!(
         calls[0].body,
-        json!({"threadId":"filehelper", "text":message["text"]})
+        json!({"type":"text","to":"filehelper", "text":message["text"]})
     );
-    assert_eq!(calls[1].path, "GET /v1/accounts/a/sends/s1");
+    assert_eq!(calls[1].path, format!("GET /v1/messages/{MESSAGE}"));
     assert_eq!(calls[2].path, calls[1].path);
+    assert!(calls[0].key.as_ref().unwrap().starts_with("am-"));
+    assert!(calls[1].key.is_none() && calls[2].key.is_none());
     assert_eq!(calls[3].path, calls[0].path);
     assert_ne!(calls[0].key, calls[4].key);
     assert_eq!(calls[4].body["text"], resolved);
@@ -151,13 +173,13 @@ async fn submits_once_and_checks_the_receipt_on_every_webhook() {
 
 #[tokio::test]
 async fn isolates_routes_and_rejects_invalid_input_before_forwarding() {
-    let f = Fixture::new(vec![receipt("accepted"), receipt("accepted")]).await;
+    let f = Fixture::new(vec![receipt("accepted"), receipt_for(B, "accepted")]).await;
     let alert = sample();
     assert_eq!(f.post("/webhook/ops", "a-in", &alert).await, 401);
     assert_eq!(f.post("/webhook/unknown", "a-in", &alert).await, 404);
     for invalid in [
         json!({"alerts":[],"status":"firing"}),
-        json!({"text":"hello","threadId":"malicious"}),
+        json!({"text":"hello","to":"malicious"}),
         json!({"text":["tjjk"]}),
         json!(["hello"]),
         json!({"text":null}),
@@ -170,10 +192,10 @@ async fn isolates_routes_and_rejects_invalid_input_before_forwarding() {
     assert_eq!(f.post("/webhook/ops", "b-in", &alert).await, 200);
     let calls = f.calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].body["threadId"], "filehelper");
-    assert_eq!(calls[1].path, "POST /v1/accounts/b/sends");
+    assert_eq!(calls[0].body["to"], "filehelper");
+    assert_eq!(calls[1].path, format!("POST /v1/accounts/{B}/messages"));
     assert_eq!(calls[1].auth, "Bearer b-out");
-    assert_eq!(calls[1].body["threadId"], "ops@chatroom");
+    assert_eq!(calls[1].body["to"], "ops@chatroom");
     assert_ne!(calls[0].key, calls[1].key);
 }
 
@@ -181,14 +203,11 @@ async fn isolates_routes_and_rejects_invalid_input_before_forwarding() {
 async fn reports_failures_immediately_without_retrying_or_caching() {
     let f = Fixture::new(vec![
         (StatusCode::TOO_MANY_REQUESTS, "busy".into()),
-        (
-            StatusCode::ACCEPTED,
-            r#"{"state":"accepted","id":"s1","accountId":"wrong"}"#.into(),
-        ),
+        receipt_for(B, "accepted"),
         receipt("queued"),
         receipt("failed"),
-        receipt("cancelled"),
-        receipt("needs_review"),
+        receipt("rejected"),
+        receipt("unknown"),
         (StatusCode::OK, "timeout".into()),
         receipt("accepted"),
     ])
@@ -199,11 +218,35 @@ async fn reports_failures_immediately_without_retrying_or_caching() {
     }
     let calls = f.calls.lock().unwrap();
     assert_eq!(calls.len(), 8);
-    assert_eq!(calls[3].path, "GET /v1/accounts/a/sends/s1");
+    assert_eq!(calls[3].path, format!("GET /v1/messages/{MESSAGE}"));
     assert_eq!(
         calls.iter().filter(|c| c.path.starts_with("POST ")).count(),
         7
     );
+}
+
+#[tokio::test]
+async fn refuses_mismatched_or_incomplete_receipts() {
+    let (_, accepted) = receipt("accepted");
+    let f = Fixture::new(vec![
+        receipt("queued"),
+        (StatusCode::OK, accepted.replace(MESSAGE, B)),
+        receipt("queued"),
+        receipt_for(B, "accepted"),
+        (
+            StatusCode::OK,
+            json!({"id": MESSAGE, "account_id": A, "status":"accepted"}).to_string(),
+        ),
+        (
+            StatusCode::OK,
+            json!({"id": MESSAGE, "status":"accepted", "server_id":"42"}).to_string(),
+        ),
+    ])
+    .await;
+    for _ in 0..4 {
+        assert_eq!(f.deliver(&sample()).await, 502);
+    }
+    assert_eq!(f.calls.lock().unwrap().len(), 6);
 }
 
 #[test]
@@ -237,6 +280,8 @@ fn rejects_unknown_configuration_and_reused_tokens() {
     assert!(Config::load(&path).is_err());
     fs::write(dir.path().join("secrets/agent.token"), "distinct").unwrap();
     assert!(Config::load(&path).is_ok());
+    fs::write(&path, template.replace(A, "old-profile")).unwrap();
+    assert!(Config::load(&path).is_err());
     fs::write(&path, template.replace("agent_url =", "# agent_url =")).unwrap();
     assert!(Config::load(&path).is_err());
     fs::write(&path, format!("typo = true\n{template}")).unwrap();
